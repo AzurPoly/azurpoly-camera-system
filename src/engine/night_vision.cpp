@@ -7,8 +7,10 @@
 
 #include "night_vision.hpp"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include "../shared/configuration.hpp"
 #include "contracts/code_contract.hpp"
 #include "contracts/generated/night_vision_contract_model.hpp"
@@ -35,11 +37,23 @@ bool read_parameters(const engine_camera::OwnedViewSnapshot& view, std::array<st
 }
 
 /*
- * Adds the reviewed SU7 bodies while retaining the generated pre-SU7 model unchanged. In the render-transfer
- * phase the same global byte now uses a signed comparison (bit 7) instead of a bit-6 test; AZP's stricter
- * runtime guard still requires that whole override byte to be zero before writing parameters. The paired
- * post-stage selector changes from 0x1D5 to 0x1CD in both execution branches. All other bytes, decoded
- * operands, graph edges and extents remain exact, and each alternative must match as one complete body.
+ * Adds the reviewed SU7 bodies and one shifted-field group while retaining the generated pre-SU7 model
+ * unchanged.
+ *
+ * In the render-transfer phase the same global byte now uses a signed comparison (bit 7) instead of a bit-6
+ * test; AZP's stricter runtime guard still requires that whole override byte to be zero before writing
+ * parameters. The paired post-stage selector changes from 0x1D5 to 0x1CD in both execution branches. Each
+ * alternative must match as one complete body.
+ *
+ * The cycle phase reads four generation-checked handles from one global object (model symbol reference_044,
+ * a writable data pointer): a pointer at +0x858, +0x878 or +0x888 and its 32-bit generation 8 bytes later,
+ * compared with the target's +0x1C, the first handle twice. A valid target, otherwise a default object, then
+ * receives a virtual call (slot +0x70) with a static string. MSFS 1.9.36.0 moved these eight displacements by
+ * +0x30 and nothing else in the 5,657-byte body, while the same object's handles that render, render_tail and
+ * render-transfer read (+0x1C0 to +0x608) stayed in place. The eight displacements therefore form one
+ * shifted-field group: they move only together, by one common delta. AZP never reads this object itself.
+ *
+ * All other bytes, decoded operands, graph edges and extents remain exact.
  */
 const relocatable::ContractModel& reviewed_night_vision_model() {
   static const auto value = [] {
@@ -64,6 +78,35 @@ const relocatable::ContractModel& reviewed_night_vision_model() {
       su7[5761] = 0xcd;
       execution->alternatives.push_back(std::move(su7));
     }
+    struct HandleField {
+      std::uint32_t offset;
+      std::uint8_t modrm;
+      std::uint32_t displacement;
+    };
+    /*
+     * `mov r64, [rax+disp32]` (8B 88) reads a handle pointer, `mov eax, [rax+disp32]` (8B 80) its generation.
+     * The group is declared only when all eight reviewed instructions and displacements are present.
+     */
+    constexpr std::array<HandleField, 8> handles{{{5015, 0x88, 0x858},
+                                                  {5031, 0x80, 0x860},
+                                                  {5085, 0x88, 0x858},
+                                                  {5101, 0x80, 0x860},
+                                                  {5155, 0x88, 0x878},
+                                                  {5171, 0x80, 0x880},
+                                                  {5225, 0x88, 0x888},
+                                                  {5241, 0x80, 0x890}}};
+    const auto cycle_symbol = night_vision_contract_model::symbol_index("phase_cycle");
+    const auto cycle = std::find_if(out.code.begin(), out.code.end(), [&](const auto& code) { return code.symbol == cycle_symbol; });
+    if (cycle != out.code.end() && std::all_of(handles.begin(), handles.end(), [&](const HandleField& field) {
+          std::uint32_t displacement = 0;
+          if (cycle->bytes.size() < field.offset + 4 || cycle->bytes[field.offset - 2] != 0x8b ||
+              cycle->bytes[field.offset - 1] != field.modrm)
+            return false;
+          std::memcpy(&displacement, cycle->bytes.data() + field.offset, sizeof(displacement));
+          return displacement == field.displacement;
+        }))
+      for (const auto& field : handles)
+        cycle->fields.push_back({field.offset, 0});
     return out;
   }();
   return value;
@@ -82,7 +125,8 @@ const relocatable::ContractModel& reviewed_night_vision_model() {
  *
  * Every byte of each reviewed body is exact except its decoded address operands, which must agree with each
  * other, with the call and vtable relations and with their section kinds. Explicit complete alternatives
- * cover the reviewed SU7 semantic changes; no opcode, member offset or immediate is wildcarded. The bodies
+ * cover the reviewed SU7 semantic changes; no opcode or immediate is wildcarded, and the only member offsets
+ * allowed to move are the cycle phase's reviewed shifted-field group, together. The bodies
  * carry no relocation, the PE function table must give the render function its exact extent, and the global
  * override is a writable data byte that the render function reads.
  *

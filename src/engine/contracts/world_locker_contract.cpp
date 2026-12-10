@@ -84,12 +84,21 @@ bool same_image(const discovery::Inventory& a, const discovery::Inventory& b) {
   return true;
 }
 /*
- * Lets the engine object behind the preload gates grow. service_update, add_zone88 and add_zone78 each call
- * the same accessor (model symbol reference_222) and test a byte flag of the object it returns with
+ * Lets two reviewed engine layouts move, each as one shifted-field group whose fields move only together.
+ *
+ * Group 0 is the object behind the preload gates. service_update, add_zone88 and add_zone78 each call the same
+ * accessor (model symbol reference_222) and test a byte flag of the object it returns with
  * `cmp byte [reg+disp32], 0`: +0xD0B0 in both registrations, +0xD190 in the update. MSFS 1.9.12.0 and
- * 1.9.18.0 (SU7) moved all three by +0xE0 and changed nothing else in these bodies. The three displacements
- * form one shifted-field group, so they must move together; every other byte, operand and relation stays
- * exact. AZP never reads these flags itself.
+ * 1.9.18.0 (SU7) moved all three by +0xE0 and changed nothing else in these bodies. AZP never reads these
+ * flags itself.
+ *
+ * Group 1 holds one 32-bit counter of another global object (model symbol reference_057, a
+ * writable data pointer). tile_primary_dispatch reads it at +0x1B90 with `mov ecx, [rax+disp32]` on entry and
+ * keeps counter + 1 in its frame; the body later passes the same object to a call without reading another of
+ * its fields. MSFS 1.9.36.0 moved that displacement by -0x30 and nothing else in the 1,014-byte body. The
+ * dispatch only proves the tile chain: AZP neither calls it nor reads this counter.
+ *
+ * Every other byte, operand and relation stays exact.
  */
 const relocatable::ContractModel& reviewed_preload_model() {
   static const auto value = [] {
@@ -108,6 +117,16 @@ const relocatable::ContractModel& reviewed_preload_model() {
       std::memcpy(&displacement, code->bytes.data() + gate.offset, sizeof(displacement));
       if (displacement == gate.displacement)
         code->fields.push_back({gate.offset, 0});
+    }
+    const auto dispatch_symbol = world_locker_contract_model::symbol_index("tile_primary_dispatch");
+    const auto dispatch = std::find_if(out.code.begin(), out.code.end(), [&](const auto& x) { return x.symbol == dispatch_symbol; });
+    constexpr std::uint32_t kCounterOffset = 49;
+    std::uint32_t counter = 0;
+    if (dispatch != out.code.end() && dispatch->bytes.size() >= kCounterOffset + 4 && dispatch->bytes[kCounterOffset - 2] == 0x8b &&
+        dispatch->bytes[kCounterOffset - 1] == 0x88) {
+      std::memcpy(&counter, dispatch->bytes.data() + kCounterOffset, sizeof(counter));
+      if (counter == 0x1b90)
+        dispatch->fields.push_back({kCounterOffset, 1});
     }
     return out;
   }();
