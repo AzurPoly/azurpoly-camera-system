@@ -4,6 +4,7 @@ param(
     [switch]$Validate,
     [switch]$CheckShaders,
     [switch]$Deliver,
+    [switch]$Sign,
     [switch]$UiDevServer
 )
 $ErrorActionPreference = 'Stop'
@@ -12,6 +13,32 @@ $repository = $PSScriptRoot
 Set-Location -LiteralPath $repository
 $utf8 = [Text.UTF8Encoding]::new($false)
 if ($Deliver -and $UiDevServer) { throw 'A delivery embeds the built interface; -UiDevServer is for development only.' }
+if ($Sign -and $UiDevServer) { throw 'A -UiDevServer EXE is for development only and is never signed.' }
+
+# Signing is optional: anyone can build and deliver unsigned binaries without an Azure account. It uses Azure
+# Artifact Signing, whose metadata JSON (endpoint, account, certificate profile) stays outside this public
+# source. SignTool and the Azure client come from the pinned Velopack CLI package in the NuGet cache, or from
+# the folder named by AZP_CAMERA_SIGNING_TOOLS. Everything is checked here, before the build starts.
+if ($Sign) {
+    $signingMetadata = $env:VPK_AZURE_TRUSTED_SIGN_FILE
+    if (-not $signingMetadata -or -not [IO.Path]::IsPathRooted($signingMetadata) -or -not (Test-Path -LiteralPath $signingMetadata -PathType Leaf)) {
+        throw 'VPK_AZURE_TRUSTED_SIGN_FILE must be the absolute path of the Azure Artifact Signing metadata JSON.'
+    }
+    $signingTools = $env:AZP_CAMERA_SIGNING_TOOLS
+    if (-not $signingTools) {
+        $nugetPackages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget/packages' }
+        $signingTools = Join-Path $nugetPackages 'vpk/1.2.0/vendor/signing'
+    }
+    # Windows loads the client by this path, which must be absolute and use backslashes.
+    $signingTools = [IO.Path]::GetFullPath($signingTools)
+    $signTool = Join-Path $signingTools 'signtool.exe'
+    $signingClient = Join-Path $signingTools 'Azure.CodeSigning.Dlib.dll'
+    foreach ($tool in @($signTool, $signingClient)) {
+        if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
+            throw "Signing tool not found: $tool. Run 'dotnet tool restore' in a folder whose tool manifest lists vpk 1.2.0, or set AZP_CAMERA_SIGNING_TOOLS."
+        }
+    }
+}
 $dependencies = Get-Content -Raw -LiteralPath 'dependencies.json' | ConvertFrom-Json
 $dependency = $dependencies.'llvm-mingw'
 $deps = Join-Path $repository 'build/deps'
@@ -114,7 +141,10 @@ foreach ($source in $sources) {
     if ($relative -notlike 'src\exe\*') { $objects += $object }
     if ($relative -like 'src\exe\*' -or $relative -like 'src\shared\*') { $appObjects += $object }
 }
-& $compiler @common '-shared' $bridge.FullName @objects @libs '-Wl,--no-insert-timestamp' '-o' (Join-Path $out 'azp-camera.dll')
+$bridgeResources = Join-Path $out 'src_dll_resources.rc.o'
+& $windres '-I' $generated '-I' (Join-Path $repository 'src/dll') '-i' (Join-Path $repository 'src/dll/resources.rc') '-O' 'coff' '-o' $bridgeResources
+if ($LASTEXITCODE -ne 0) { throw 'DLL resource compilation failed.' }
+& $compiler @common '-shared' $bridge.FullName @objects $bridgeResources @libs '-Wl,--no-insert-timestamp' '-o' (Join-Path $out 'azp-camera.dll')
 if ($LASTEXITCODE -ne 0) { throw 'Native DLL link failed.' }
 
 # The window's interface: ui/ built by Vite into one HTML file, embedded in the EXE with the icon. The corner
@@ -152,12 +182,24 @@ if ($CheckShaders) { & (Join-Path $repository 'tests/compile-shaders.ps1') -Repo
 if ($Validate) {
     & (Join-Path $repository 'tests/run.ps1') -Compiler $compiler -Generated $generated
 }
+# Signs both binaries in place, after every check and before a delivery copies and hashes them. The signing
+# certificates live only a few days, so a missing timestamp is a failure: the signature would soon expire.
+if ($Sign) {
+    $binaries = @((Join-Path $out 'AZP-Camera.exe'), (Join-Path $out 'azp-camera.dll'))
+    & $signTool sign /fd SHA256 /tr 'http://timestamp.acs.microsoft.com' /td SHA256 /d 'AzurPoly Camera System' /dlib $signingClient /dmdf $signingMetadata @binaries
+    if ($LASTEXITCODE -ne 0) { throw "Signing failed (SignTool exit code $LASTEXITCODE)." }
+    foreach ($binary in $binaries) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $binary
+        if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) { throw "Invalid or untimestamped signature: $binary ($($signature.Status))" }
+    }
+    Write-Output "Signed: $($signature.SignerCertificate.Subject)"
+}
 if ($Deliver) {
     $tag = 'AZP-Camera-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
     $destination = Join-Path $repository ('build/deliveries/' + $tag)
     New-Item -ItemType Directory -Path $destination | Out-Null
     foreach ($name in @('AZP-Camera.exe','azp-camera.dll','LICENCE.md','THIRD_PARTY_NOTICES.txt')) { Copy-Item -LiteralPath (Join-Path $out $name) -Destination (Join-Path $destination $name) }
-    $receipt = [ordered]@{version=$version;directory=$destination;native_build_passed=$true;shader_compile_passed=[bool]$CheckShaders;protocol=$protocol;tests_executed=[bool]$Validate;simulator_validation='pending user';files=@(Get-ChildItem -LiteralPath $destination -File | ForEach-Object { [pscustomobject]@{name=$_.Name;bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash} });source_files=@(Get-ChildItem -LiteralPath 'src' -File -Recurse | Sort-Object FullName | ForEach-Object { [pscustomobject]@{path=$_.FullName.Substring($repository.Length+1);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash} })}
+    $receipt = [ordered]@{version=$version;directory=$destination;native_build_passed=$true;signed=[bool]$Sign;shader_compile_passed=[bool]$CheckShaders;protocol=$protocol;tests_executed=[bool]$Validate;simulator_validation='pending user';files=@(Get-ChildItem -LiteralPath $destination -File | ForEach-Object { [pscustomobject]@{name=$_.Name;bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash} });source_files=@(Get-ChildItem -LiteralPath 'src' -File -Recurse | Sort-Object FullName | ForEach-Object { [pscustomobject]@{path=$_.FullName.Substring($repository.Length+1);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash} })}
     $receiptDirectory = Join-Path $repository 'build/validation/deliveries'
 
     New-Item -ItemType Directory -Force -Path $receiptDirectory | Out-Null

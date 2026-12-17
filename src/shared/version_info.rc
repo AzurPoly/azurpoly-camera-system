@@ -1,0 +1,33 @@
+/*
+ * Windows file properties shared by AZP-Camera.exe and azp-camera.dll. Included by each binary's resources.rc,
+ * which first defines AZP_CAMERA_FILE_TYPE (0x1 application, 0x2 DLL), AZP_CAMERA_FILE_DESCRIPTION,
+ * AZP_CAMERA_INTERNAL_NAME and AZP_CAMERA_FILE_NAME. Never compiled on its own.
+ */
+
+#include "version.hpp"
+
+1 VERSIONINFO
+FILEVERSION AZP_CAMERA_VERSION_MAJOR, AZP_CAMERA_VERSION_MINOR, AZP_CAMERA_VERSION_PATCH, AZP_CAMERA_BUILD_NUMBER
+PRODUCTVERSION AZP_CAMERA_VERSION_MAJOR, AZP_CAMERA_VERSION_MINOR, AZP_CAMERA_VERSION_PATCH, AZP_CAMERA_BUILD_NUMBER
+FILEOS 0x40004
+FILETYPE AZP_CAMERA_FILE_TYPE
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "AzurPoly"
+      VALUE "FileDescription", AZP_CAMERA_FILE_DESCRIPTION
+      VALUE "FileVersion", AZP_CAMERA_VERSION
+      VALUE "InternalName", AZP_CAMERA_INTERNAL_NAME
+      VALUE "LegalCopyright", "Copyright (C) 2026 AzurPoly. Licensed under GPL-3.0-only."
+      VALUE "OriginalFilename", AZP_CAMERA_FILE_NAME
+      VALUE "ProductName", AZP_CAMERA_PRODUCT_NAME
+      VALUE "ProductVersion", AZP_CAMERA_VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

@@ -1,0 +1,9 @@
+/*
+ * azp-camera.dll resources: only its Windows file properties.
+ */
+
+#define AZP_CAMERA_FILE_TYPE 0x2
+#define AZP_CAMERA_FILE_DESCRIPTION "AzurPoly Camera System - MSFS camera bridge"
+#define AZP_CAMERA_INTERNAL_NAME "azp-camera"
+#define AZP_CAMERA_FILE_NAME "azp-camera.dll"
+#include "../shared/version_info.rc"

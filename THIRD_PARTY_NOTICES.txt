@@ -1,4 +1,4 @@
-AZURPOLY RAFALE CAMERA SYSTEM - THIRD-PARTY SOFTWARE NOTICES
+AZURPOLY CAMERA SYSTEM - THIRD-PARTY SOFTWARE NOTICES
 
 This file contains license notices for third-party software included in or
 compiled into AzurPoly Camera System. These notices apply only to the

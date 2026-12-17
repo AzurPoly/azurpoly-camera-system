@@ -10,7 +10,7 @@ export function AppHeader({ state }: { state: CameraState }) {
       <img className="header__logo" src={logo} alt="AzurPoly" />
       <div>
         <p className="header__brand">AzurPoly</p>
-        <h1>Rafale Camera System</h1>
+        <h1>Camera System</h1>
         <p className={`header__status${state.status.streaming ? " header__status--active" : ""}`}>
           <StatusDot active={state.status.streaming} />
           {state.status.text}
